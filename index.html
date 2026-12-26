@@ -108,6 +108,7 @@
       const [inputDni, setInputDni] = useState("");
       const [inputPass, setInputPass] = useState("");
       const [errorLogin, setErrorLogin] = useState("");
+      const [enviandoLogin, setEnviandoLogin] = useState(false);
 
       const [cargandoBase, setCargandoBase] = useState(true);
       const [sincronizando, setSincronizando] = useState(false);
@@ -151,7 +152,7 @@
           const data = await res.json();
           
           setDbLocal(data.codigos || []);
-          setListaUsuarios(data.usuarios || []);
+          setListaUsuarios(Array.isArray(data.usuarios) ? data.usuarios : []);
 
           setCargandoBase(false);
           setSincronizando(false);
@@ -162,28 +163,78 @@
         }
       };
 
-      const manejarLogin = (e) => {
+      const manejarLogin = async (e) => {
         e.preventDefault();
+        if (enviandoLogin) return;
         setErrorLogin("");
 
-        const encontrado = listaUsuarios.find(
-          u => String(u.dni).trim() === String(inputDni).trim() && String(u.pass).trim() === String(inputPass).trim()
-        );
+        const dniLimpio = String(inputDni || "").trim();
+        const passLimpia = String(inputPass || "").trim();
+
+        if (!dniLimpio || !passLimpia) {
+          setErrorLogin("Completa DNI y contraseña.");
+          return;
+        }
+
+        setEnviandoLogin(true);
+        try {
+          const loginUrl = `${WEB_APP_URL_BASE}?action=loginSelectivo&dni=${encodeURIComponent(dniLimpio)}&password=${encodeURIComponent(passLimpia)}`;
+          const res = await fetch(loginUrl, { redirect: "follow" });
+          const data = await res.json();
+
+          if (data && data.ok && data.user) {
+            const usuarioNormalizado = {
+              dni: String(data.user.dni || dniLimpio).trim(),
+              nombre: data.user.nombre || dniLimpio,
+              estado: data.user.estado || "activo"
+            };
+            setUsuarioActivo(usuarioNormalizado);
+            localStorage.setItem("inv_usuario_activo", JSON.stringify(usuarioNormalizado));
+            setInputDni("");
+            setInputPass("");
+            setEnviandoLogin(false);
+            return;
+          }
+
+          if (data && data.ok === false) {
+            setErrorLogin(data.message || "DNI o contraseña incorrectos.");
+            setEnviandoLogin(false);
+            return;
+          }
+        } catch (err) {
+          // Si el backend no soporta action=loginSelectivo o hay fallo de red, intentar validación local con listaUsuarios
+        }
+
+        const encontrado = listaUsuarios.find(u => {
+          const uDni = String(u.dni ?? u.usuario ?? "").trim();
+          const uPass = String(u.pass ?? u.password ?? u.clave ?? "").trim();
+          return uDni === dniLimpio && uPass !== "" && uPass === passLimpia;
+        });
 
         if (!encontrado) {
           setErrorLogin("DNI o contraseña incorrectos.");
+          setEnviandoLogin(false);
           return;
         }
 
-        if (encontrado.estado.toLowerCase() !== "activo") {
+        const estadoTexto = String(encontrado.estado ?? "activo").trim().toLowerCase();
+        if (estadoTexto && estadoTexto !== "activo" && estadoTexto !== "habilitado" && estadoTexto !== "autorizado") {
           setErrorLogin("Tu usuario está inactivo. Consulta al administrador.");
+          setEnviandoLogin(false);
           return;
         }
 
-        setUsuarioActivo(encontrado);
-        localStorage.setItem("inv_usuario_activo", JSON.stringify(encontrado));
+        const usuarioNormalizado = {
+          dni: String(encontrado.dni ?? encontrado.usuario ?? dniLimpio).trim(),
+          nombre: encontrado.nombre || dniLimpio,
+          estado: encontrado.estado || "activo"
+        };
+
+        setUsuarioActivo(usuarioNormalizado);
+        localStorage.setItem("inv_usuario_activo", JSON.stringify(usuarioNormalizado));
         setInputDni("");
         setInputPass("");
+        setEnviandoLogin(false);
       };
 
       const cerrarSesion = () => {
@@ -425,7 +476,9 @@
                 e("div", null,
                   e("label", { className: "text-xs text-gray-400 block mb-1" }, "DNI:"),
                   e("input", {
-                    type: "number",
+                    type: "text",
+                    inputMode: "numeric",
+                    autoComplete: "username",
                     required: true,
                     placeholder: "Ingrese DNI",
                     value: inputDni,
@@ -437,6 +490,7 @@
                   e("label", { className: "text-xs text-gray-400 block mb-1" }, "Contraseña:"),
                   e("input", {
                     type: "password",
+                    autoComplete: "current-password",
                     required: true,
                     placeholder: "Ingrese contraseña",
                     value: inputPass,
@@ -447,8 +501,9 @@
                 errorLogin && e("p", { className: "text-xs text-red-400 font-bold text-center" }, errorLogin),
                 e("button", {
                   type: "submit",
-                  className: "w-full bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-bold text-sm py-2.5 rounded-xl transition shadow-lg"
-                }, "Ingresar")
+                  disabled: enviandoLogin,
+                  className: "w-full bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-bold text-sm py-2.5 rounded-xl transition shadow-lg disabled:opacity-50"
+                }, enviandoLogin ? "Verificando..." : "Ingresar")
               )
           )
         );
